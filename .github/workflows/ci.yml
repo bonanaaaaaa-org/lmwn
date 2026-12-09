@@ -6,8 +6,9 @@ name: CI
 # Pull requests and manual runs: checks only, with no secrets and no cloud access (Verify, E2E,
 # Infrastructure checks). The pr GCP project isn't billed, so nothing deploys from a pull request.
 # A push to main also runs Deploy prod (environment: prod), which deploys infra/ to GCP
-# (infra/README.md). Cloud access is only through workload identity federation; no cloud key is
-# stored in GitHub.
+# (infra/README.md), and, once the repository variable DEPLOY_AWS is "true", Deploy AWS, which
+# deploys infra/aws/ to AWS (infra/aws/README.md). Cloud access is only through workload identity
+# federation (GCP) and GitHub OIDC (AWS); no cloud key is stored in GitHub.
 #
 # Every run ends with Allure report, which combines the test results, with the test history it
 # reads back from the shared report host, and uploads them there (README, Test reports). Its
@@ -296,9 +297,15 @@ jobs:
           terraform -chdir=infra init -backend=false -no-color
           terraform -chdir=infra validate -no-color
           terraform -chdir=infra test -no-color
+      # The same for the AWS stack (infra/aws/tests).
+      - name: terraform validate and test (AWS)
+        run: |
+          terraform -chdir=infra/aws init -backend=false -no-color
+          terraform -chdir=infra/aws validate -no-color
+          terraform -chdir=infra/aws test -no-color
       # shellcheck comes with the GitHub-hosted Ubuntu image.
       - name: shellcheck
-        run: shellcheck infra/scripts/*.sh
+        run: shellcheck infra/scripts/*.sh infra/aws/scripts/*.sh api-gateway/lambda/start.sh
 
   deploy-prod:
     name: Deploy prod
@@ -445,5 +452,163 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: playwright-report-prod
+          path: e2e/playwright-report/
+          retention-days: 7
+
+  # The AWS stack (infra/aws/README.md), beside Deploy prod until the cut-over. Off until the
+  # repository variable DEPLOY_AWS is "true": repo-management creates lmwn's AWS account and puts
+  # its roles in the prod environment (AWS_ROLE_ARN, AWS_WORKLOAD_ROLE_ARN, AWS_REGION) first.
+  deploy-aws:
+    name: Deploy AWS
+    needs: [verify, e2e, infra-check]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_AWS == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    # Only main may use prod's deploy identities and secrets (the provider repo's deployment branch
+    # policy).
+    environment:
+      name: prod
+      url: ${{ steps.urls.outputs.web_url }}
+    concurrency:
+      group: aws-prod-environment
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+      TF_STATE_ENDPOINT: ${{ vars.TF_STATE_ENDPOINT }}
+      TF_STATE_REGION: ${{ vars.TF_STATE_REGION }}
+      TF_STATE_WORKSPACE_PREFIX: ${{ vars.TF_STATE_WORKSPACE_PREFIX }}
+      TF_VAR_region: ${{ vars.AWS_REGION }}
+      # This commit's image (infra/aws/scripts/build-image.sh pushes it; Terraform runs it).
+      TF_VAR_api_image: ${{ vars.AWS_ACCOUNT_ID }}.dkr.ecr.${{ vars.AWS_REGION }}.amazonaws.com/lmwn/api:${{ github.sha }}
+    steps:
+      - name: Check that main is still at this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq '.sha')
+          if [[ $head != "$GITHUB_SHA" ]]; then
+            echo "::error title=Stale deploy stopped::main is at $head, not $GITHUB_SHA. Nothing was changed; the newer commit's run deploys it."
+            exit 1
+          fi
+      - name: Check the AWS settings
+        env:
+          AWS_ROLE_ARN: ${{ vars.AWS_ROLE_ARN }}
+          AWS_WORKLOAD_ROLE_ARN: ${{ vars.AWS_WORKLOAD_ROLE_ARN }}
+          AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
+          TF_STATE_KEY_BASE: ${{ vars.TF_STATE_KEY }}
+        run: |
+          set -euo pipefail
+          for name in AWS_ROLE_ARN AWS_WORKLOAD_ROLE_ARN AWS_ACCOUNT_ID AWS_REGION TF_STATE_KEY_BASE; do
+            [[ -n ${!name:-} ]] || { echo "::error title=AWS not set up::the prod environment has no $name; repo-management's aws block for lmwn sets it."; exit 1; }
+          done
+          # Its own state key in the same bucket: lmwn/prod/terraform.tfstate -> lmwn/prod/aws/terraform.tfstate.
+          echo "TF_STATE_KEY_AWS=${TF_STATE_KEY_BASE%/terraform.tfstate}/aws/terraform.tfstate" >>"$GITHUB_ENV"
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6.1.1
+      - uses: actions/setup-node@v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - uses: hashicorp/setup-terraform@v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      # Installs and the builds run before any credential exists in the job. The API domain is the
+      # one in infra/aws/env/prod.tfvars (deploy-static.sh checks the bundle against Terraform's
+      # api_url output).
+      - name: Install
+        run: pnpm install --frozen-lockfile
+      - name: Install Playwright Chromium (post-deploy tests)
+        run: pnpm --filter e2e exec playwright install --with-deps chromium
+      - name: Build the web app against the API domain
+        run: |
+          set -euo pipefail
+          api_domain=$(sed -n 's/^api_domain *= *"\(.*\)"$/\1/p' infra/aws/env/prod.tfvars)
+          [[ -n $api_domain ]] || { echo "::error::no api_domain in infra/aws/env/prod.tfvars"; exit 1; }
+          VITE_API_BASE_URL="https://$api_domain" pnpm turbo run build --filter=web
+      - name: Build the Storybook
+        run: pnpm turbo run build-storybook --filter=web
+      - uses: docker/setup-buildx-action@v4.4.1
+      # Two hops, as repo-management sets them up: GitHub OIDC to lmwn's role in the management
+      # account, then to GitHubDeploy-prod in lmwn's own account. Neither session goes into the
+      # job's environment: the state backend reads AWS_ACCESS_KEY_ID for the R2 key pair, so each
+      # step gets the workload session only where it needs it.
+      - name: AWS (management account hop)
+        id: aws-factory
+        uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          output-env-credentials: false
+          output-credentials: true
+      - name: AWS (lmwn account)
+        id: aws
+        uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          aws-access-key-id: ${{ steps.aws-factory.outputs.aws-access-key-id }}
+          aws-secret-access-key: ${{ steps.aws-factory.outputs.aws-secret-access-key }}
+          aws-session-token: ${{ steps.aws-factory.outputs.aws-session-token }}
+          role-to-assume: ${{ vars.AWS_WORKLOAD_ROLE_ARN }}
+          role-skip-session-tagging: true
+          aws-region: ${{ vars.AWS_REGION }}
+          output-env-credentials: false
+          output-credentials: true
+      # Terraform steps: the R2 key pair for the state, the workload session through ephemeral
+      # variables for the AWS provider, the Cloudflare token for the zone's records.
+      - name: Initialize Terraform against the R2 state
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+        run: infra/scripts/backend-init.sh infra/aws "$TF_STATE_KEY_AWS"
+      - name: Make sure the image registry exists
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          TF_VAR_aws_access_key_id: ${{ steps.aws.outputs.aws-access-key-id }}
+          TF_VAR_aws_secret_access_key: ${{ steps.aws.outputs.aws-secret-access-key }}
+          TF_VAR_aws_session_token: ${{ steps.aws.outputs.aws-session-token }}
+        run: infra/aws/scripts/ensure-registry.sh infra/aws env/prod.tfvars
+      - name: Build and push the image
+        env:
+          AWS_ACCESS_KEY_ID: ${{ steps.aws.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.aws.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
+        run: infra/aws/scripts/build-image.sh
+      - name: terraform plan and apply (AWS prod)
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          TF_VAR_aws_access_key_id: ${{ steps.aws.outputs.aws-access-key-id }}
+          TF_VAR_aws_secret_access_key: ${{ steps.aws.outputs.aws-secret-access-key }}
+          TF_VAR_aws_session_token: ${{ steps.aws.outputs.aws-session-token }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: infra/aws/scripts/apply.sh infra/aws env/prod.tfvars
+      - name: Public URLs
+        id: urls
+        run: echo "web_url=$WEB_URL" >>"$GITHUB_OUTPUT"
+      - name: Upload the web app and the Storybook
+        env:
+          AWS_ACCESS_KEY_ID: ${{ steps.aws.outputs.aws-access-key-id }}
+          AWS_SECRET_ACCESS_KEY: ${{ steps.aws.outputs.aws-secret-access-key }}
+          AWS_SESSION_TOKEN: ${{ steps.aws.outputs.aws-session-token }}
+        run: infra/aws/scripts/deploy-static.sh
+      # The checks below need no cloud access, and no step after this one gets the session.
+      - name: Smoke-test the deploy
+        run: infra/scripts/smoke-test.sh "$API_URL" "$WEB_URL" "$STORYBOOK_URL"
+      - name: E2E against the deployed site and Storybook (Playwright + axe, desktop + mobile)
+        run: PLAYWRIGHT_BASE_URL="$WEB_URL" API_BASE_URL="$API_URL" STORYBOOK_URL="$STORYBOOK_URL" pnpm --filter e2e test:e2e
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: playwright-report-aws
           path: e2e/playwright-report/
           retention-days: 7

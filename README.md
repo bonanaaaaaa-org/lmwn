@@ -60,7 +60,7 @@ LMWN Frontend Assignment 2025: a restaurant guide web app with its own API gatew
 
 ## Deployment and browser support
 
-Every push to `main` deploys to Google Cloud (Cloud Run for the gateway and Data Server, Firebase Hosting for the app and the Storybook) through Terraform in [`infra/`](infra/README.md); the addresses are in [URLs](#urls). The gateway scales to zero, so the first request after a quiet spell takes a few seconds.
+Every push to `main` deploys to Google Cloud (Cloud Run for the gateway and Data Server, Firebase Hosting for the app and the Storybook) through Terraform in [`infra/`](infra/README.md); the addresses are in [URLs](#urls). The gateway scales to zero, so the first request after a quiet spell takes a few seconds. The move to AWS (Lambda for the gateway and Data Server, S3 and CloudFront for the app and the Storybook) is prepared in [`infra/aws/`](infra/aws/README.md) and deploys beside Google Cloud, on `-aws` subdomains, once it's switched on.
 
 **Browser support:** the last 2 versions of Chrome (desktop and Android), Edge and Firefox, and Safari 18 or newer on iOS and macOS. The list is the `browserslist` in [`web/package.json`](web/package.json); the build reads it, stylelint's `plugin/no-unsupported-browser-features` checks the CSS against it, and TypeScript's `lib` stays at ES2024, the newest level every target fully supports ([browser support decisions](docs/design-decisions.md#browser-support-62)).
 

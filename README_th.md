@@ -60,7 +60,7 @@
 
 ## การ deploy และเบราว์เซอร์ที่รองรับ
 
-ทุกครั้งที่ push เข้า `main` ระบบจะ deploy ขึ้น Google Cloud (Cloud Run สำหรับ gateway และ Data Server, Firebase Hosting สำหรับแอปและ Storybook) ผ่าน Terraform ใน [`infra/`](infra/README.md) (ที่อยู่ต่างๆ อยู่ใน[ลิงก์และ URL](#ลิงก์และ-url)) gateway ลดจำนวนเครื่องลงเหลือศูนย์ได้เมื่อไม่มีคนใช้ คำขอแรกหลังจากเงียบไปสักพักจึงใช้เวลาไม่กี่วินาที
+ทุกครั้งที่ push เข้า `main` ระบบจะ deploy ขึ้น Google Cloud (Cloud Run สำหรับ gateway และ Data Server, Firebase Hosting สำหรับแอปและ Storybook) ผ่าน Terraform ใน [`infra/`](infra/README.md) (ที่อยู่ต่างๆ อยู่ใน[ลิงก์และ URL](#ลิงก์และ-url)) gateway ลดจำนวนเครื่องลงเหลือศูนย์ได้เมื่อไม่มีคนใช้ คำขอแรกหลังจากเงียบไปสักพักจึงใช้เวลาไม่กี่วินาที การย้ายไป AWS (Lambda สำหรับ gateway และ Data Server, S3 และ CloudFront สำหรับแอปและ Storybook) เตรียมไว้ใน [`infra/aws/`](infra/aws/README.md) และจะ deploy คู่กับ Google Cloud บนโดเมนย่อย `-aws` เมื่อเปิดใช้งาน
 
 **เบราว์เซอร์ที่รองรับ:** Chrome (เดสก์ท็อปและ Android), Edge และ Firefox สองเวอร์ชันล่าสุด และ Safari 18 ขึ้นไปบน iOS และ macOS รายการนี้คือ `browserslist` ใน [`web/package.json`](web/package.json) ซึ่งการ build ใช้เป็นเป้าหมาย `plugin/no-unsupported-browser-features` ของ stylelint ตรวจ CSS เทียบกับรายการนี้ และ `lib` ของ TypeScript อยู่ที่ ES2024 ซึ่งเป็นระดับใหม่สุดที่ทุกเบราว์เซอร์ในรายการรองรับครบ ([การตัดสินใจเรื่องเบราว์เซอร์ที่รองรับ](docs/design-decisions.md#browser-support-62))
 
