@@ -63,7 +63,7 @@ One ACM certificate in `us-east-1` covers the three domains. Terraform creates i
 ## Pipeline (`.github/workflows/ci.yml`)
 
 - **Pull requests:** Infrastructure checks also run `terraform validate` and `test` here, and shellcheck these scripts and `start.sh`.
-- **Push to `main`:** **Deploy AWS** runs only when the repository variable `DEPLOY_AWS` is `true`, after Verify and Infrastructure checks (not E2E, for now). It:
+- **Push to `main`:** **Deploy AWS** runs only when the repository variable `DEPLOY_AWS` is `true`, after Infrastructure checks only (not Verify or E2E, for now). It:
   1. stops if `main` has moved on, and checks that repo-management's variables are in the prod environment;
   2. installs and builds the web app (against `api_domain` in `env/prod.tfvars`) and the Storybook, before any credential exists in the job;
   3. assumes `AWS_ROLE_ARN` through GitHub OIDC, then chains to `AWS_WORKLOAD_ROLE_ARN`. The action reads the first session from the environment for the chained call, so the job blanks it right after, because the state backend reads `AWS_ACCESS_KEY_ID` for the R2 key pair. The Terraform steps get the workload session through the ephemeral variables `TF_VAR_aws_*`, which never reach the saved plan or the state; the image and upload steps get it as `AWS_*`;

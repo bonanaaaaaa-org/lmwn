@@ -245,6 +245,19 @@ run "the_domains_point_at_cloudfront_with_a_validated_certificate" {
   }
 }
 
+run "dns_record_comments_fit_cloudflare" {
+  command = apply
+
+  # The prod domains: the Storybook's ACM record once named its domain and
+  # came to 104 characters.
+  assert {
+    condition = alltrue([for r in concat(values(cloudflare_dns_record.certificate_validation), values(cloudflare_dns_record.domains)) :
+      length(r.comment) <= 100
+    ])
+    error_message = "Cloudflare refuses a DNS record comment over 100 characters."
+  }
+}
+
 run "domains_must_be_in_the_zone" {
   command = plan
 

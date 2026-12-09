@@ -460,9 +460,9 @@ jobs:
   # its roles in the prod environment (AWS_ROLE_ARN, AWS_WORKLOAD_ROLE_ARN, AWS_REGION) first.
   deploy-aws:
     name: Deploy AWS
-    # Not gated on E2E for now, while the AWS deploy is brought up; the job still runs Playwright
-    # against the deployed site after it deploys.
-    needs: [verify, infra-check]
+    # Gated only on the Terraform checks for now, not on Verify or E2E, while the AWS deploy is
+    # brought up; the job still builds the app and runs Playwright against the deployed site.
+    needs: [infra-check]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_AWS == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
