@@ -27,6 +27,19 @@ resource "aws_cloudfront_origin_access_control" "s3" {
   signing_protocol                  = "sigv4"
 }
 
+# No longer used: the API distribution's origin was a Lambda function URL,
+# signed with this. Kept for one deploy, because Terraform deletes a resource
+# that leaves the configuration before it updates the distribution still using
+# it, which CloudFront refuses (OriginAccessControlInUse). Remove it once the
+# API distribution points at the HTTP API.
+resource "aws_cloudfront_origin_access_control" "lambda" {
+  name                              = "${local.name}-lambda"
+  description                       = "CloudFront invokes the API function URL"
+  origin_access_control_origin_type = "lambda"
+  signing_behavior                  = "always"
+  signing_protocol                  = "sigv4"
+}
+
 resource "aws_cloudfront_function" "spa_rewrite" {
   name    = "${local.name}-spa-rewrite"
   runtime = "cloudfront-js-2.0"
