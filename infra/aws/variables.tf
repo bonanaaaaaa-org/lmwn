@@ -6,11 +6,11 @@
 variable "region" {
   description = "Region of the Lambda function, its ECR repository and the S3 buckets (AWS_REGION). CloudFront and its certificate are global (us-east-1)."
   type        = string
-  default     = "ap-southeast-1"
+  default     = "ap-southeast-7"
 
   validation {
     condition     = can(regex("^[a-z]{2}(-[a-z]+)+-[0-9]$", var.region))
-    error_message = "region must be an AWS region such as ap-southeast-1."
+    error_message = "region must be an AWS region such as ap-southeast-7."
   }
 }
 

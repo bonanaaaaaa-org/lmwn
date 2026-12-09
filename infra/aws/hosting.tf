@@ -16,6 +16,7 @@ locals {
 
 resource "aws_s3_bucket" "site" {
   for_each = local.sites
+  region   = var.region
 
   bucket = each.value
   # Every file is rebuilt and uploaded by each deploy.
@@ -24,6 +25,7 @@ resource "aws_s3_bucket" "site" {
 
 resource "aws_s3_bucket_public_access_block" "site" {
   for_each = aws_s3_bucket.site
+  region   = var.region
 
   bucket                  = each.value.id
   block_public_acls       = true
@@ -34,6 +36,7 @@ resource "aws_s3_bucket_public_access_block" "site" {
 
 resource "aws_s3_bucket_ownership_controls" "site" {
   for_each = aws_s3_bucket.site
+  region   = var.region
 
   bucket = each.value.id
   rule {
@@ -43,6 +46,7 @@ resource "aws_s3_bucket_ownership_controls" "site" {
 
 resource "aws_s3_bucket_server_side_encryption_configuration" "site" {
   for_each = aws_s3_bucket.site
+  region   = var.region
 
   bucket = each.value.id
   rule {
@@ -56,6 +60,7 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "site" {
 # answers 404 rather than 403 (a missing hashed asset must be a 404).
 resource "aws_s3_bucket_policy" "site" {
   for_each = aws_s3_bucket.site
+  region   = var.region
 
   bucket = each.value.id
   policy = jsonencode({

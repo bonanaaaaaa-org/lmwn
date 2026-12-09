@@ -31,3 +31,9 @@ locals {
 }
 
 data "aws_caller_identity" "this" {}
+
+# Every regional resource sets region = var.region (ecr.tf, hosting.tf,
+# lambda.tf). The provider keeps each resource's region in state, so with the
+# provider's region alone a new AWS_REGION would leave the existing resources
+# where they are; set on the resource, a change replaces them in the new region.
+# CloudFront, its certificate (us-east-1) and the IAM role are global.
