@@ -460,7 +460,9 @@ jobs:
   # its roles in the prod environment (AWS_ROLE_ARN, AWS_WORKLOAD_ROLE_ARN, AWS_REGION) first.
   deploy-aws:
     name: Deploy AWS
-    needs: [verify, e2e, infra-check]
+    # Not gated on E2E for now, while the AWS deploy is brought up; the job still runs Playwright
+    # against the deployed site after it deploys.
+    needs: [verify, infra-check]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_AWS == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -538,29 +540,34 @@ jobs:
         run: pnpm turbo run build-storybook --filter=web
       - uses: docker/setup-buildx-action@v4.4.1
       # Two hops, as repo-management sets them up: GitHub OIDC to lmwn's role in the management
-      # account, then to GitHubDeploy-prod in lmwn's own account. Neither session goes into the
-      # job's environment: the state backend reads AWS_ACCESS_KEY_ID for the R2 key pair, so each
-      # step gets the workload session only where it needs it.
+      # account, then to GitHubDeploy-prod in lmwn's own account. The action's AssumeRole call reads
+      # its source credentials from the environment only, so the first hop exports there and the
+      # second chains from it, returning the workload session as step outputs only. Then the first
+      # hop's session is blanked: the state backend reads AWS_ACCESS_KEY_ID for the R2 key pair, so
+      # each step gets the workload session only where it needs it.
       - name: AWS (management account hop)
-        id: aws-factory
         uses: aws-actions/configure-aws-credentials@v6.3.2
         with:
           role-to-assume: ${{ vars.AWS_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
-          output-env-credentials: false
-          output-credentials: true
       - name: AWS (lmwn account)
         id: aws
         uses: aws-actions/configure-aws-credentials@v6.3.2
         with:
-          aws-access-key-id: ${{ steps.aws-factory.outputs.aws-access-key-id }}
-          aws-secret-access-key: ${{ steps.aws-factory.outputs.aws-secret-access-key }}
-          aws-session-token: ${{ steps.aws-factory.outputs.aws-session-token }}
+          role-chaining: true
           role-to-assume: ${{ vars.AWS_WORKLOAD_ROLE_ARN }}
           role-skip-session-tagging: true
           aws-region: ${{ vars.AWS_REGION }}
           output-env-credentials: false
           output-credentials: true
+      # Empty values: the AWS SDKs and Terraform's s3 backend treat an empty variable as unset.
+      - name: Drop the management account session from the environment
+        run: |
+          {
+            echo "AWS_ACCESS_KEY_ID="
+            echo "AWS_SECRET_ACCESS_KEY="
+            echo "AWS_SESSION_TOKEN="
+          } >>"$GITHUB_ENV"
       # Terraform steps: the R2 key pair for the state, the workload session through ephemeral
       # variables for the AWS provider, the Cloudflare token for the zone's records.
       - name: Initialize Terraform against the R2 state
