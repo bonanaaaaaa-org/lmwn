@@ -3,7 +3,7 @@
 Terraform for lmwn's prod AWS account, and the scripts CI runs to deploy it. It runs beside [`infra/`](../README.md) (Google Cloud) until the cut-over below, on its own `-aws` subdomains:
 
 - Web app: https://hidden-gems-aws.bonanaaaaaa.dev (S3 + CloudFront)
-- Gateway: https://api-hidden-gems-aws.bonanaaaaaa.dev (Lambda behind CloudFront)
+- Gateway: https://api-hidden-gems-aws.bonanaaaaaa.dev (Lambda behind API Gateway and CloudFront)
 - Storybook: https://storybook-hidden-gems-aws.bonanaaaaaa.dev (S3 + CloudFront)
 
 ## Who provides what
@@ -20,7 +20,7 @@ This directory defines the rest, as one root module applied to prod:
 |---|---|
 | `main.tf` | Names, tags, URLs, CORS origins, the permissions boundary's ARN |
 | `ecr.tf` | ECR repository `lmwn/api`, immutable tags, keeps the 5 newest images |
-| `lambda.tf` | The function `lmwn-api`, its role (`/app/`, with the boundary, logs only), log group, function URL and CloudFront's permission to invoke it |
+| `lambda.tf` | The function `lmwn-api`, its role (`/app/`, with the boundary, logs only), log group, and the API Gateway HTTP API that invokes it |
 | `hosting.tf` | Private S3 buckets for the web app and the Storybook, readable only by their own distribution |
 | `cloudfront.tf` | The three distributions, the SPA rewrite (`spa-rewrite.js`), header policies, the API's cache policy |
 | `domains.tf` | One ACM certificate (us-east-1) for the three domains, its validation records and the CNAMEs in Cloudflare |
@@ -49,7 +49,7 @@ curl localhost:8080/guides   # photo URLs on http://localhost:8080/photos/...
 
 ## CloudFront
 
-- **API:** the function URL uses `AWS_IAM` auth. Only the API distribution may invoke it, signing each request with its origin access control, so the URL itself isn't public. The distribution caches what the gateway allows: Guides send `Cache-Control: public, max-age=60`, and photos are cached too. The cache key includes `Origin`, so a CORS answer for one origin is never served to another. Caching also spares the function cold starts.
+- **API:** the origin is an API Gateway HTTP API that passes every request to the function. Lambda function URLs, which CloudFront can sign requests to, don't exist in `ap-southeast-7`. CloudFront can't sign requests to an HTTP API, so its `execute-api` address answers directly too. The data is public, and the stage is throttled (`api_throttle_rate`, `api_throttle_burst`: 50 requests a second, bursts of 100) to cap what bypassing the cache can cost. The distribution caches what the gateway allows: Guides send `Cache-Control: public, max-age=60`, and photos are cached too. The cache key includes `Origin`, so a CORS answer for one origin is never served to another. Caching also spares the function cold starts.
 - **Web app:** `spa-rewrite.js` gives every path whose last segment has no file extension (`/`, `/guides/<id>`) `/index.html`. File paths are served as they are, so a missing `/assets/` file is still a 404. One difference from Firebase, which rewrites only when no file matches: a missing non-asset file such as `/missing.png` is a 404 here, not the SPA. The bucket policy grants `s3:ListBucket`, so a missing file is a 404 and not a 403.
 - **Headers:** `deploy-static.sh` sets `Cache-Control` on each file: `immutable` under `/assets/`, `no-cache` everywhere else, including `sw.js` and `manifest.webmanifest`, which is uploaded as `application/manifest+json`. Response header policies add `nosniff` and `Referrer-Policy`, plus `X-Robots-Tag: noindex, nofollow` on the Storybook. That covers everything `web/firebase.json` gives Firebase Hosting.
 - **Old assets stay:** the upload never deletes under `/assets/`, so a page or service worker still holding the previous release can load its files.
@@ -107,6 +107,7 @@ Never apply prod from a laptop: the deploy job applies it.
 ## Cost (about $0 a month at demo traffic)
 
 - **Lambda:** 1M requests and 400,000 GB-seconds a month are free. At 2 GB that's about 55 hours of compute, and CloudFront's caching takes most repeat requests.
+- **API Gateway:** HTTP APIs cost $1 per million requests after the first year's free million a month, and CloudFront answers cached requests without reaching it.
 - **CloudFront:** the always-free tier is 1 TB of transfer and 10M requests a month. The CloudFront Function's 2M free invocations cover the web app's requests.
 - **S3, ECR, ACM:** a few MB in S3, five images in ECR (500 MB free for the first year, then about $0.10/GB-month), and the public certificate is free.
 - **CloudWatch Logs:** 5 GB of ingestion free; the logs are kept for 14 days.

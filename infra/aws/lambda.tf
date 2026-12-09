@@ -86,35 +86,57 @@ resource "aws_lambda_function" "api" {
   depends_on = [aws_iam_role_policy.api_logs]
 }
 
-# Reached only through CloudFront (cloudfront.tf): AWS_IAM auth, and only the
-# API distribution may invoke it, signing requests with its origin access
-# control.
-resource "aws_lambda_function_url" "api" {
+# CloudFront reaches the function through an API Gateway HTTP API: Lambda
+# function URLs don't exist in every region (not in ap-southeast-7). An HTTP
+# API can't require CloudFront's signature as a function URL could, so its
+# execute-api address is public too; the data is public, and the stage's
+# throttle caps what a caller bypassing CloudFront's cache can cost.
+resource "aws_apigatewayv2_api" "api" {
   region = var.region
 
-  function_name      = aws_lambda_function.api.function_name
-  authorization_type = "AWS_IAM"
-  invoke_mode        = "BUFFERED"
+  name          = "${local.name}-api"
+  protocol_type = "HTTP"
+  description   = "Proxies every request to the ${local.name}-api function; CloudFront is its front door"
 }
 
-resource "aws_lambda_permission" "cloudfront_url" {
+resource "aws_apigatewayv2_integration" "api" {
   region = var.region
 
-  statement_id           = "AllowCloudFrontInvokeFunctionUrl"
-  action                 = "lambda:InvokeFunctionUrl"
-  function_name          = aws_lambda_function.api.function_name
-  principal              = "cloudfront.amazonaws.com"
-  source_arn             = aws_cloudfront_distribution.api.arn
-  function_url_auth_type = "AWS_IAM"
+  api_id                 = aws_apigatewayv2_api.api.id
+  integration_type       = "AWS_PROXY"
+  integration_uri        = aws_lambda_function.api.invoke_arn
+  payload_format_version = "2.0"
+  # API Gateway's ceiling, and the function's timeout.
+  timeout_milliseconds = 30000
 }
 
-# Function URLs also need lambda:InvokeFunction for the same caller.
-resource "aws_lambda_permission" "cloudfront_invoke" {
+resource "aws_apigatewayv2_route" "api" {
   region = var.region
 
-  statement_id  = "AllowCloudFrontInvokeFunction"
+  api_id    = aws_apigatewayv2_api.api.id
+  route_key = "$default"
+  target    = "integrations/${aws_apigatewayv2_integration.api.id}"
+}
+
+resource "aws_apigatewayv2_stage" "api" {
+  region = var.region
+
+  api_id      = aws_apigatewayv2_api.api.id
+  name        = "$default"
+  auto_deploy = true
+
+  default_route_settings {
+    throttling_rate_limit  = var.api_throttle_rate
+    throttling_burst_limit = var.api_throttle_burst
+  }
+}
+
+resource "aws_lambda_permission" "api_gateway" {
+  region = var.region
+
+  statement_id  = "AllowApiGatewayInvoke"
   action        = "lambda:InvokeFunction"
   function_name = aws_lambda_function.api.function_name
-  principal     = "cloudfront.amazonaws.com"
-  source_arn    = aws_cloudfront_distribution.api.arn
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${aws_apigatewayv2_api.api.execution_arn}/*/*"
 }

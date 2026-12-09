@@ -124,3 +124,15 @@ variable "aws_session_token" {
   ephemeral   = true
   sensitive   = true
 }
+
+variable "api_throttle_rate" {
+  description = "Requests a second the HTTP API passes to the function. CloudFront answers cached requests itself, so this mostly bounds callers that bypass it."
+  type        = number
+  default     = 50
+}
+
+variable "api_throttle_burst" {
+  description = "Burst of requests the HTTP API allows above api_throttle_rate."
+  type        = number
+  default     = 100
+}
