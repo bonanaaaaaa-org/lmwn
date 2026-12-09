@@ -10,7 +10,7 @@ Terraform for lmwn's prod AWS account, and the scripts CI runs to deploy it. It 
 
 [repo-management](https://github.com/bonanaaaaaa-org/repo-management) (`aws` block of lmwn in `terraform/vars/repositories.tfvars`) provides:
 
-- lmwn's own AWS account in `ap-southeast-1`, created under the organization;
+- lmwn's own AWS account, created under the organization, deploying to `ap-southeast-7` (Bangkok). It's an opt-in region: repo-management's bootstrap enables it in the account;
 - in the management account, the role `AWS_ROLE_ARN`, which GitHub OIDC grants only to a job that declares `environment: prod`, and which can assume exactly one role: `GitHubDeploy-prod` in lmwn's account (`AWS_WORKLOAD_ROLE_ARN`). That role has PowerUserAccess, plus IAM only for roles under `/app/` that carry the `GitHubDeployBoundary` permissions boundary;
 - the prod environment variables `AWS_ROLE_ARN`, `AWS_WORKLOAD_ROLE_ARN`, `AWS_REGION` and `AWS_ACCOUNT_ID`, beside the GCP and `TF_STATE_*` ones and the `CLOUDFLARE_API_TOKEN` secret that [`infra/`](../README.md) already uses.
 
@@ -78,6 +78,12 @@ A re-run for the same commit plans no changes.
 1. Raise the AWS organization's account quota (it was full when lmwn first asked), then merge repo-management's `aws` block for lmwn. Its apply creates the account and the roles, and puts the variables in lmwn's prod environment.
 2. Set the repository variable `DEPLOY_AWS` to `true` (Settings → Secrets and variables → Actions → Variables) and re-run CI on `main`, or push.
 3. The first apply waits for ACM to validate the certificate, usually a few minutes, then creates the distributions, which take several minutes more.
+
+## Changing region
+
+The region is the `region` in lmwn's `aws` block in repo-management, published as `AWS_REGION`. Every regional resource (the function, its log group, the ECR repository, the buckets) sets `region = var.region`, so the next Deploy AWS after a change deletes them in the old region and creates them in the new one. The API and the sites are down between the two. CloudFront, the certificate and the IAM role are global and stay.
+
+A new account can take hours to make a service usable in an opt-in region. Until it does, the apply fails with errors such as `SubscriptionRequiredException`; re-run the job later.
 
 ## Cut-over
 

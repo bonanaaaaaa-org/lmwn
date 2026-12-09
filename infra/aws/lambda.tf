@@ -39,11 +39,15 @@ resource "aws_iam_role_policy" "api_logs" {
 }
 
 resource "aws_cloudwatch_log_group" "api" {
+  region = var.region
+
   name              = "/aws/lambda/${local.name}-api"
   retention_in_days = var.log_retention_days
 }
 
 resource "aws_lambda_function" "api" {
+  region = var.region
+
   function_name = "${local.name}-api"
   role          = aws_iam_role.api.arn
   package_type  = "Image"
@@ -86,12 +90,16 @@ resource "aws_lambda_function" "api" {
 # API distribution may invoke it, signing requests with its origin access
 # control.
 resource "aws_lambda_function_url" "api" {
+  region = var.region
+
   function_name      = aws_lambda_function.api.function_name
   authorization_type = "AWS_IAM"
   invoke_mode        = "BUFFERED"
 }
 
 resource "aws_lambda_permission" "cloudfront_url" {
+  region = var.region
+
   statement_id           = "AllowCloudFrontInvokeFunctionUrl"
   action                 = "lambda:InvokeFunctionUrl"
   function_name          = aws_lambda_function.api.function_name
@@ -102,6 +110,8 @@ resource "aws_lambda_permission" "cloudfront_url" {
 
 # Function URLs also need lambda:InvokeFunction for the same caller.
 resource "aws_lambda_permission" "cloudfront_invoke" {
+  region = var.region
+
   statement_id  = "AllowCloudFrontInvokeFunction"
   action        = "lambda:InvokeFunction"
   function_name = aws_lambda_function.api.function_name

@@ -245,6 +245,27 @@ run "the_domains_point_at_cloudfront_with_a_validated_certificate" {
   }
 }
 
+run "regional_resources_follow_the_region_variable" {
+  # A new AWS_REGION must replace these, not leave them where state says.
+  variables {
+    region    = "ap-southeast-7"
+    api_image = "123456789012.dkr.ecr.ap-southeast-7.amazonaws.com/lmwn/api:0123abc"
+  }
+
+  assert {
+    condition = alltrue(concat(
+      [for r in [aws_ecr_repository.api, aws_ecr_lifecycle_policy.api, aws_cloudwatch_log_group.api, aws_lambda_function.api, aws_lambda_function_url.api, aws_lambda_permission.cloudfront_url, aws_lambda_permission.cloudfront_invoke] : r.region == "ap-southeast-7"],
+      [for r in concat(values(aws_s3_bucket.site), values(aws_s3_bucket_public_access_block.site), values(aws_s3_bucket_ownership_controls.site), values(aws_s3_bucket_server_side_encryption_configuration.site), values(aws_s3_bucket_policy.site)) : r.region == "ap-southeast-7"],
+    ))
+    error_message = "Every regional resource must set region = var.region."
+  }
+
+  assert {
+    condition     = aws_ecr_repository.api.force_delete
+    error_message = "The repository must be deletable with its images, or a region change fails."
+  }
+}
+
 run "dns_record_comments_fit_cloudflare" {
   command = apply
 
