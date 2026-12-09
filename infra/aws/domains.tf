@@ -50,7 +50,8 @@ resource "cloudflare_dns_record" "certificate_validation" {
   content = trimsuffix(local.validation_records[each.key].resource_record_value, ".")
   ttl     = 1
   proxied = false
-  comment = "ACM validation for ${each.key} (Terraform, bonanaaaaaa-org/lmwn infra/aws)"
+  # Cloudflare caps a comment at 100 characters, so it names no domain.
+  comment = "lmwn ACM validation (Terraform, bonanaaaaaa-org/lmwn infra/aws)"
 }
 
 resource "aws_acm_certificate_validation" "sites" {
