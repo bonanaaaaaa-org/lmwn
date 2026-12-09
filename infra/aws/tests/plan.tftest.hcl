@@ -7,9 +7,15 @@ mock_provider "aws" {
       account_id = "123456789012"
     }
   }
-  mock_resource "aws_lambda_function_url" {
+  mock_resource "aws_apigatewayv2_api" {
     defaults = {
-      function_url = "https://abcdefghijklmnopqrstuvwxyz012345.lambda-url.ap-southeast-1.on.aws/"
+      api_endpoint  = "https://a1b2c3d4e5.execute-api.ap-southeast-7.amazonaws.com"
+      execution_arn = "arn:aws:execute-api:ap-southeast-7:123456789012:a1b2c3d4e5"
+    }
+  }
+  mock_resource "aws_lambda_function" {
+    defaults = {
+      invoke_arn = "arn:aws:apigateway:ap-southeast-7:lambda:path/2015-03-31/functions/arn:aws:lambda:ap-southeast-7:123456789012:function:lmwn-api/invocations"
     }
   }
   mock_resource "aws_cloudfront_distribution" {
@@ -135,28 +141,35 @@ run "prod_runs_the_gateway_and_data_server_in_one_function" {
   }
 }
 
-run "the_function_is_reached_only_through_cloudfront" {
+run "cloudfront_reaches_the_function_through_the_http_api" {
   command = apply
 
   assert {
-    condition     = aws_lambda_function_url.api.authorization_type == "AWS_IAM"
-    error_message = "the function URL is not public: CloudFront signs requests to it."
+    condition     = one(aws_cloudfront_distribution.api.origin).domain_name == "a1b2c3d4e5.execute-api.ap-southeast-7.amazonaws.com"
+    error_message = "the API distribution's origin is the HTTP API's host."
   }
   assert {
     condition = (
-      aws_lambda_permission.cloudfront_url.principal == "cloudfront.amazonaws.com" &&
-      aws_lambda_permission.cloudfront_url.source_arn == aws_cloudfront_distribution.api.arn &&
-      aws_lambda_permission.cloudfront_invoke.source_arn == aws_cloudfront_distribution.api.arn
+      aws_apigatewayv2_integration.api.integration_type == "AWS_PROXY" &&
+      aws_apigatewayv2_integration.api.payload_format_version == "2.0" &&
+      aws_apigatewayv2_integration.api.integration_uri == aws_lambda_function.api.invoke_arn &&
+      aws_apigatewayv2_route.api.route_key == "$default"
     )
-    error_message = "only the API distribution may invoke the function."
+    error_message = "every request goes to the function as a version 2.0 proxy event, which the Web Adapter reads."
   }
   assert {
-    condition     = aws_cloudfront_origin_access_control.lambda.origin_access_control_origin_type == "lambda"
-    error_message = "the API distribution signs its origin requests."
+    condition = (
+      aws_lambda_permission.api_gateway.principal == "apigateway.amazonaws.com" &&
+      aws_lambda_permission.api_gateway.source_arn == "arn:aws:execute-api:ap-southeast-7:123456789012:a1b2c3d4e5/*/*"
+    )
+    error_message = "only this HTTP API may invoke the function."
   }
   assert {
-    condition     = one(aws_cloudfront_distribution.api.origin).domain_name == "abcdefghijklmnopqrstuvwxyz012345.lambda-url.ap-southeast-1.on.aws"
-    error_message = "the API distribution's origin is the function URL's host."
+    condition = (
+      aws_apigatewayv2_stage.api.default_route_settings[0].throttling_rate_limit > 0 &&
+      aws_apigatewayv2_stage.api.default_route_settings[0].throttling_burst_limit > 0
+    )
+    error_message = "the HTTP API is public, so its stage must be throttled."
   }
   assert {
     condition     = contains(aws_cloudfront_cache_policy.api.parameters_in_cache_key_and_forwarded_to_origin[0].headers_config[0].headers[0].items, "Origin")
@@ -254,7 +267,7 @@ run "regional_resources_follow_the_region_variable" {
 
   assert {
     condition = alltrue(concat(
-      [for r in [aws_ecr_repository.api, aws_ecr_lifecycle_policy.api, aws_cloudwatch_log_group.api, aws_lambda_function.api, aws_lambda_function_url.api, aws_lambda_permission.cloudfront_url, aws_lambda_permission.cloudfront_invoke] : r.region == "ap-southeast-7"],
+      [for r in [aws_ecr_repository.api, aws_ecr_lifecycle_policy.api, aws_cloudwatch_log_group.api, aws_lambda_function.api, aws_apigatewayv2_api.api, aws_apigatewayv2_integration.api, aws_apigatewayv2_route.api, aws_apigatewayv2_stage.api, aws_lambda_permission.api_gateway] : r.region == "ap-southeast-7"],
       [for r in concat(values(aws_s3_bucket.site), values(aws_s3_bucket_public_access_block.site), values(aws_s3_bucket_ownership_controls.site), values(aws_s3_bucket_server_side_encryption_configuration.site), values(aws_s3_bucket_policy.site)) : r.region == "ap-southeast-7"],
     ))
     error_message = "Every regional resource must set region = var.region."

@@ -2,7 +2,7 @@
 #   - web: the web app's bucket, with the SPA rewrite and web/firebase.json's
 #     security headers;
 #   - storybook: the Storybook's bucket, never indexed;
-#   - api: the Lambda function URL. It caches what the gateway allows
+#   - api: the function's HTTP API (lambda.tf). It caches what the gateway allows
 #     (Cache-Control: public, max-age=60 on Guides; photos), keyed by Origin so
 #     a CORS answer for one origin is never served to another, which also
 #     spares the function cold starts.
@@ -14,7 +14,7 @@ data "aws_cloudfront_cache_policy" "caching_optimized" {
 }
 
 # Every viewer header, cookie and query string except Host, which must be the
-# function URL's own for the signed request.
+# HTTP API's own for API Gateway to route the request.
 data "aws_cloudfront_origin_request_policy" "all_viewer_except_host" {
   name = "Managed-AllViewerExceptHostHeader"
 }
@@ -23,14 +23,6 @@ resource "aws_cloudfront_origin_access_control" "s3" {
   name                              = "${local.name}-s3"
   description                       = "CloudFront reads the site buckets"
   origin_access_control_origin_type = "s3"
-  signing_behavior                  = "always"
-  signing_protocol                  = "sigv4"
-}
-
-resource "aws_cloudfront_origin_access_control" "lambda" {
-  name                              = "${local.name}-lambda"
-  description                       = "CloudFront invokes the API function URL"
-  origin_access_control_origin_type = "lambda"
   signing_behavior                  = "always"
   signing_protocol                  = "sigv4"
 }
@@ -200,10 +192,9 @@ resource "aws_cloudfront_distribution" "api" {
   price_class     = "PriceClass_200"
 
   origin {
-    origin_id = "lambda"
-    # https://<id>.lambda-url.<region>.on.aws/ -> <id>.lambda-url.<region>.on.aws
-    domain_name              = trimsuffix(trimprefix(aws_lambda_function_url.api.function_url, "https://"), "/")
-    origin_access_control_id = aws_cloudfront_origin_access_control.lambda.id
+    origin_id = "api-gateway"
+    # https://<id>.execute-api.<region>.amazonaws.com -> <id>.execute-api.<region>.amazonaws.com
+    domain_name = trimprefix(aws_apigatewayv2_api.api.api_endpoint, "https://")
 
     custom_origin_config {
       http_port              = 80
@@ -216,7 +207,7 @@ resource "aws_cloudfront_distribution" "api" {
   }
 
   default_cache_behavior {
-    target_origin_id         = "lambda"
+    target_origin_id         = "api-gateway"
     viewer_protocol_policy   = "redirect-to-https"
     allowed_methods          = ["GET", "HEAD", "OPTIONS"]
     cached_methods           = ["GET", "HEAD"]
