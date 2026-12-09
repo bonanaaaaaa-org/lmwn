@@ -20,7 +20,7 @@ Use this skill when changing workspace or tooling configuration, editing root sc
 | **Local dev** | Root `pnpm dev` (turbo) → `api-gateway` dev (uvicorn :4000 + the provided data server :8888/:9999/:7777) and `web` dev (:3000); `.claude/launch.json`; `setup.sh` (idempotent prerequisite checks and installs, writes `node_modules/.lmwn-setup-stamp`; `--with-deps` apt-installs Chromium's and mongod's libraries via sudo) and `dev.sh` (checks the stamp and ports, runs `pnpm dev --ui=stream`, `--storybook`, `--e2e`) sharing `scripts/dev-common.sh` (bash 3.2 compatible); `.devcontainer/` (linux/amd64, Node/uv pinned to `.nvmrc` and `api-gateway/Dockerfile`, `postCreateCommand: ./setup.sh --with-deps`) |
 | **CI/CD** | `.github/workflows/*.yml` |
 | **Runtime** | `api-gateway/Dockerfile` (gateway), `api-gateway/data-server.Dockerfile` (the provided data server, MongoDB binary baked in), root `.dockerignore` |
-| **Infrastructure** | `infra/` (Terraform: Cloud Run, Artifact Registry, Firebase Hosting, custom domains, Cloudflare DNS; `infra/scripts/` deploy scripts; `infra/tests/`), `web/firebase.json` |
+| **Infrastructure** | `infra/` (Terraform: Cloud Run, Artifact Registry, Firebase Hosting, custom domains, Cloudflare DNS; `infra/scripts/` deploy scripts; `infra/tests/`), `web/firebase.json`; `infra/aws/` (the AWS stack replacing it: Lambda from `api-gateway/lambda.Dockerfile`, S3 + CloudFront, ACM, Cloudflare DNS; `infra/aws/scripts/`, `infra/aws/tests/`; job **Deploy AWS**, gated on the repository variable `DEPLOY_AWS`) |
 | **Git hooks** | `.husky/pre-commit` → `lint-staged.config.mjs` (lint with auto-fix, then format, staged files only); installed by the root `prepare` script |
 | **Repo hygiene** | `.gitignore`, `.env.example` files, README "Getting started" / "Common tasks" |
 
@@ -70,6 +70,7 @@ actionlint .github/workflows/*.yml 2>/dev/null || echo "actionlint not installed
 ```bash
 docker build --platform linux/amd64 -f api-gateway/Dockerfile -t api-gateway:verify .
 docker build --platform linux/amd64 -f api-gateway/data-server.Dockerfile -t data-server:verify .
+docker build --platform linux/amd64 -f api-gateway/lambda.Dockerfile -t api-lambda:verify .   # AWS: both in one image
 # Run them as Cloud Run does (shared localhost), then check /guides and a photo:
 docker run -d --name ds -p 8080:8080 data-server:verify
 docker run -d --name gw --network container:ds -e PUBLIC_BASE_URL=http://localhost:8080 api-gateway:verify
@@ -81,7 +82,8 @@ curl -s localhost:8080/guides   # photo URLs on http://localhost:8080/photos/...
 ```bash
 terraform fmt -check -recursive infra
 terraform -chdir=infra init -backend=false && terraform -chdir=infra validate && terraform -chdir=infra test
-uvx --from shellcheck-py shellcheck infra/scripts/*.sh
+terraform -chdir=infra/aws init -backend=false && terraform -chdir=infra/aws validate && terraform -chdir=infra/aws test
+uvx --from shellcheck-py shellcheck infra/scripts/*.sh infra/aws/scripts/*.sh api-gateway/lambda/start.sh
 ```
 
 A new provider version needs `terraform -chdir=infra providers lock -platform=linux_amd64 -platform=darwin_arm64 -platform=darwin_amd64`. For a deploy-shape change, rehearse locally: build the web app with `VITE_API_BASE_URL` pointing at the containers, serve it with the Firebase Hosting emulator (a `demo-` project needs no login), then run `infra/scripts/smoke-test.sh <api> <web>` and `PLAYWRIGHT_BASE_URL=<web> API_BASE_URL=<api> pnpm --filter e2e test:e2e`.

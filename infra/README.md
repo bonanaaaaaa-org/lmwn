@@ -1,6 +1,6 @@
 # Infrastructure
 
-Terraform for lmwn's prod Google Cloud project, and the scripts CI runs to deploy it. It covers Terraform state on R2, the web app on a Firebase Hosting custom domain, the API on a Cloud Run domain mapping, and Cloudflare DNS records with zone verification.
+Terraform for lmwn's prod Google Cloud project, and the scripts CI runs to deploy it. The AWS stack that is replacing it lives in [`aws/`](aws/README.md) and deploys beside it until the cut-over. It covers Terraform state on R2, the web app on a Firebase Hosting custom domain, the API on a Cloud Run domain mapping, and Cloudflare DNS records with zone verification.
 
 - Web app: https://hidden-gems.bonanaaaaaa.dev (Firebase Hosting)
 - Gateway: https://api-hidden-gems.bonanaaaaaa.dev (Cloud Run)

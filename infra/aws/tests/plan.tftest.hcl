@@ -1,0 +1,266 @@
+# Offline checks of what prod on AWS plans (mock providers, no cloud access):
+#   terraform -chdir=infra/aws init -backend=false && terraform -chdir=infra/aws test
+
+mock_provider "aws" {
+  mock_data "aws_caller_identity" {
+    defaults = {
+      account_id = "123456789012"
+    }
+  }
+  mock_resource "aws_lambda_function_url" {
+    defaults = {
+      function_url = "https://abcdefghijklmnopqrstuvwxyz012345.lambda-url.ap-southeast-1.on.aws/"
+    }
+  }
+  mock_resource "aws_cloudfront_distribution" {
+    defaults = {
+      domain_name = "d111111abcdef8.cloudfront.net"
+      arn         = "arn:aws:cloudfront::123456789012:distribution/EDFDVBD6EXAMPLE"
+    }
+  }
+  mock_resource "aws_cloudfront_function" {
+    defaults = {
+      arn = "arn:aws:cloudfront::123456789012:function/lmwn-spa-rewrite"
+    }
+  }
+  mock_resource "aws_s3_bucket" {
+    defaults = {
+      arn = "arn:aws:s3:::mock-bucket"
+    }
+  }
+  mock_resource "aws_cloudwatch_log_group" {
+    defaults = {
+      arn = "arn:aws:logs:ap-southeast-1:123456789012:log-group:/aws/lambda/lmwn-api"
+    }
+  }
+  mock_resource "aws_iam_role" {
+    defaults = {
+      arn = "arn:aws:iam::123456789012:role/lmwn-api"
+    }
+  }
+}
+
+mock_provider "aws" {
+  alias = "us_east_1"
+
+  mock_resource "aws_acm_certificate" {
+    defaults = {
+      arn = "arn:aws:acm:us-east-1:123456789012:certificate/00000000-0000-0000-0000-000000000000"
+      domain_validation_options = [
+        {
+          domain_name           = "hidden-gems-aws.bonanaaaaaa.dev"
+          resource_record_name  = "_a.hidden-gems-aws.bonanaaaaaa.dev."
+          resource_record_type  = "CNAME"
+          resource_record_value = "_a.acm-validations.aws."
+        },
+        {
+          domain_name           = "api-hidden-gems-aws.bonanaaaaaa.dev"
+          resource_record_name  = "_b.api-hidden-gems-aws.bonanaaaaaa.dev."
+          resource_record_type  = "CNAME"
+          resource_record_value = "_b.acm-validations.aws."
+        },
+        {
+          domain_name           = "storybook-hidden-gems-aws.bonanaaaaaa.dev"
+          resource_record_name  = "_c.storybook-hidden-gems-aws.bonanaaaaaa.dev."
+          resource_record_type  = "CNAME"
+          resource_record_value = "_c.acm-validations.aws."
+        },
+      ]
+    }
+  }
+  mock_resource "aws_acm_certificate_validation" {
+    defaults = {
+      certificate_arn = "arn:aws:acm:us-east-1:123456789012:certificate/00000000-0000-0000-0000-000000000000"
+    }
+  }
+}
+
+mock_provider "cloudflare" {
+  mock_data "cloudflare_zone" {
+    defaults = {
+      zone_id = "0123456789abcdef0123456789abcdef"
+    }
+  }
+}
+
+variables {
+  region           = "ap-southeast-1"
+  api_image        = "123456789012.dkr.ecr.ap-southeast-1.amazonaws.com/lmwn/api:0123abc"
+  web_domain       = "hidden-gems-aws.bonanaaaaaa.dev"
+  api_domain       = "api-hidden-gems-aws.bonanaaaaaa.dev"
+  storybook_domain = "storybook-hidden-gems-aws.bonanaaaaaa.dev"
+  dns_zone         = "bonanaaaaaa.dev"
+}
+
+run "prod_runs_the_gateway_and_data_server_in_one_function" {
+  command = apply
+
+  assert {
+    condition     = aws_lambda_function.api.package_type == "Image" && aws_lambda_function.api.image_uri == var.api_image
+    error_message = "the function runs the image the deploy job pushed."
+  }
+  assert {
+    condition     = aws_lambda_function.api.architectures == tolist(["x86_64"])
+    error_message = "x86_64: the data server's mongod has no arm64 build."
+  }
+  assert {
+    condition = (
+      aws_lambda_function.api.environment[0].variables.GUIDE_SERVICE_URL == "http://localhost:8888" &&
+      aws_lambda_function.api.environment[0].variables.RESTAURANT_SERVICE_URL == "http://localhost:9999" &&
+      aws_lambda_function.api.environment[0].variables.PHOTO_SERVICE_URL == "http://localhost:7777"
+    )
+    error_message = "the gateway reaches the data server on localhost, in the same container."
+  }
+  assert {
+    condition     = aws_lambda_function.api.environment[0].variables.PUBLIC_BASE_URL == "https://api-hidden-gems-aws.bonanaaaaaa.dev"
+    error_message = "photo URLs point at the API domain."
+  }
+  assert {
+    condition = jsondecode(aws_lambda_function.api.environment[0].variables.CORS_ALLOWED_ORIGINS) == [
+      "https://hidden-gems-aws.bonanaaaaaa.dev",
+      "https://d111111abcdef8.cloudfront.net",
+    ]
+    error_message = "CORS allows the web app's domain and its cloudfront.net name, nothing else."
+  }
+  assert {
+    condition = (
+      aws_iam_role.api.path == "/app/" &&
+      aws_iam_role.api.permissions_boundary == "arn:aws:iam::123456789012:policy/GitHubDeployBoundary"
+    )
+    error_message = "the function's role is under /app/ with the account's boundary, as the deploy role requires."
+  }
+  assert {
+    condition     = aws_lambda_function.api.memory_size >= 1024 && aws_lambda_function.api.timeout == 30
+    error_message = "at least 1 GB for mongod and sharp, and Cloud Run's 30 s timeout."
+  }
+}
+
+run "the_function_is_reached_only_through_cloudfront" {
+  command = apply
+
+  assert {
+    condition     = aws_lambda_function_url.api.authorization_type == "AWS_IAM"
+    error_message = "the function URL is not public: CloudFront signs requests to it."
+  }
+  assert {
+    condition = (
+      aws_lambda_permission.cloudfront_url.principal == "cloudfront.amazonaws.com" &&
+      aws_lambda_permission.cloudfront_url.source_arn == aws_cloudfront_distribution.api.arn &&
+      aws_lambda_permission.cloudfront_invoke.source_arn == aws_cloudfront_distribution.api.arn
+    )
+    error_message = "only the API distribution may invoke the function."
+  }
+  assert {
+    condition     = aws_cloudfront_origin_access_control.lambda.origin_access_control_origin_type == "lambda"
+    error_message = "the API distribution signs its origin requests."
+  }
+  assert {
+    condition     = one(aws_cloudfront_distribution.api.origin).domain_name == "abcdefghijklmnopqrstuvwxyz012345.lambda-url.ap-southeast-1.on.aws"
+    error_message = "the API distribution's origin is the function URL's host."
+  }
+  assert {
+    condition     = contains(aws_cloudfront_cache_policy.api.parameters_in_cache_key_and_forwarded_to_origin[0].headers_config[0].headers[0].items, "Origin")
+    error_message = "cached API answers are keyed by Origin, so one origin's CORS answer never reaches another."
+  }
+  assert {
+    condition     = aws_cloudfront_cache_policy.api.default_ttl == 0
+    error_message = "the API is cached only as long as the gateway's Cache-Control says."
+  }
+}
+
+run "the_sites_are_private_buckets_behind_cloudfront" {
+  command = apply
+
+  assert {
+    condition = alltrue([for b in aws_s3_bucket_public_access_block.site : (
+      b.block_public_acls && b.block_public_policy && b.ignore_public_acls && b.restrict_public_buckets
+    )])
+    error_message = "the site buckets are never public."
+  }
+  assert {
+    condition = alltrue([for k, p in aws_s3_bucket_policy.site :
+      jsondecode(p.policy).Statement[0].Condition.StringEquals["AWS:SourceArn"] == local.distribution_arns[k]
+    ])
+    error_message = "each bucket is read only by its own distribution."
+  }
+  assert {
+    condition     = contains(jsondecode(aws_s3_bucket_policy.site["web"].policy).Statement[0].Action, "s3:ListBucket")
+    error_message = "ListBucket, so a missing file is 404 rather than 403."
+  }
+  assert {
+    condition     = one(aws_cloudfront_distribution.web.default_cache_behavior[0].function_association).event_type == "viewer-request"
+    error_message = "the web app's routes are rewritten to the SPA."
+  }
+  assert {
+    condition     = length(aws_cloudfront_distribution.storybook.default_cache_behavior[0].function_association) == 0
+    error_message = "the Storybook has no rewrite: a missing file is 404."
+  }
+  assert {
+    condition = anytrue([for i in aws_cloudfront_response_headers_policy.storybook.custom_headers_config[0].items :
+      i.header == "X-Robots-Tag" && i.value == "noindex, nofollow"
+    ])
+    error_message = "the Storybook is kept out of search results."
+  }
+  assert {
+    condition = alltrue([for d in [aws_cloudfront_distribution.web, aws_cloudfront_distribution.storybook, aws_cloudfront_distribution.api] :
+      d.default_cache_behavior[0].viewer_protocol_policy == "redirect-to-https"
+    ])
+    error_message = "every distribution redirects HTTP to HTTPS."
+  }
+}
+
+run "the_domains_point_at_cloudfront_with_a_validated_certificate" {
+  command = apply
+
+  assert {
+    condition = (
+      aws_cloudfront_distribution.web.aliases == toset([var.web_domain]) &&
+      aws_cloudfront_distribution.api.aliases == toset([var.api_domain]) &&
+      aws_cloudfront_distribution.storybook.aliases == toset([var.storybook_domain])
+    )
+    error_message = "each distribution serves its own domain."
+  }
+  assert {
+    condition = (
+      aws_acm_certificate.sites.domain_name == var.web_domain &&
+      toset(aws_acm_certificate.sites.subject_alternative_names) == toset([var.api_domain, var.storybook_domain])
+    )
+    error_message = "one certificate covers the three domains."
+  }
+  assert {
+    condition = (
+      length(cloudflare_dns_record.certificate_validation) == 3 &&
+      cloudflare_dns_record.certificate_validation["hidden-gems-aws.bonanaaaaaa.dev"].name == "_a.hidden-gems-aws.bonanaaaaaa.dev" &&
+      cloudflare_dns_record.certificate_validation["hidden-gems-aws.bonanaaaaaa.dev"].content == "_a.acm-validations.aws"
+    )
+    error_message = "each domain has its ACM validation record in the zone, without the trailing dot."
+  }
+  assert {
+    condition     = alltrue([for r in cloudflare_dns_record.domains : r.type == "CNAME" && !r.proxied && r.content == "d111111abcdef8.cloudfront.net"])
+    error_message = "each domain is a DNS-only CNAME to its distribution."
+  }
+  assert {
+    condition     = toset([for r in cloudflare_dns_record.domains : r.name]) == toset([var.web_domain, var.api_domain, var.storybook_domain])
+    error_message = "the three domains get records."
+  }
+}
+
+run "domains_must_be_in_the_zone" {
+  command = plan
+
+  variables {
+    web_domain = "hidden-gems.example.com"
+  }
+
+  expect_failures = [var.dns_zone]
+}
+
+run "api_image_must_be_in_ecr" {
+  command = plan
+
+  variables {
+    api_image = "ghcr.io/example/api:latest"
+  }
+
+  expect_failures = [var.api_image]
+}
